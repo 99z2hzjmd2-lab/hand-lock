@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Hand Lock</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,sans-serif;background:#070c10;color:#f1f5f2;min-height:100dvh;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:44px 24px 32px;user-select:none}
+.stage{width:100%;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px}
+.line{width:min(76vw,280px);height:5px;border-radius:999px;background:linear-gradient(90deg,transparent,#ff3b0a 22%,#ff9924 50%,#ff3b0a 78%,transparent);box-shadow:0 0 14px rgba(255,68,16,.9),0 0 34px rgba(255,60,0,.55);transition:.35s}
+body.unlocked .line{background:linear-gradient(90deg,transparent,#52d11f 22%,#d9ff3b 50%,#52d11f 78%,transparent);box-shadow:0 0 14px rgba(132,240,32,.92),0 0 36px rgba(96,224,32,.55)}
+.lock{width:96px;height:112px}
+.shackle{fill:none;stroke:#e9ece6;stroke-width:11;stroke-linecap:round;transform-origin:68px 52px;transition:transform .38s cubic-bezier(.22,1,.36,1)}
+body.unlocked .shackle{transform:translateY(-8px) rotate(32deg)}
+.cam{position:relative;width:min(70vw,240px);aspect-ratio:4/3;border-radius:18px;overflow:hidden;background:#0d151b;border:1px solid rgba(255,255,255,.14);display:none}
+.cam.on{display:block}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.status{font-size:14px;color:#b7c4be;text-align:center;min-height:20px}
+.track{width:min(68vw,240px);height:4px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden}
+.fill{width:0;height:100%;background:#ff6a1a;transition:width .08s linear}
+body.unlocked .fill{background:#9ef01a}
+.btns{width:min(88vw,320px);display:flex;flex-direction:column;gap:10px}
+button{width:100%;border:none;border-radius:14px;padding:13px 16px;font-size:15px;font-weight:700;cursor:pointer}
+.b1{background:#1b2830;color:#f1f5f2;border:1px solid rgba(255,255,255,.16)}
+.b2{background:transparent;color:#93a7a0;border:1px dashed rgba(255,255,255,.22);font-weight:600}
+.modal{position:fixed;inset:0;background:rgba(3,6,8,.82);display:none;align-items:center;justify-content:center;padding:24px}
+.modal.open{display:flex}
+.card{width:min(88vw,320px);background:#111a20;border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.card p{font-size:12px;color:#9eb0a9;line-height:1.5}
+.pin{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,.22);background:#080d11;color:#f1f5f2;font-size:18px;letter-spacing:.25em;text-align:center}
+.row{display:flex;gap:8px}
+.err{font-size:12px;color:#ff6b4a;min-height:16px}
+</style>
+</head>
+<body>
+<main class="stage">
+<div class="line"></div>
+<svg class="lock" viewBox="0 0 100 116"><path class="shackle" d="M32 52V34C32 21 40 13 50 13S68 21 68 34V52"/><rect fill="#e9ece6" x="18" y="48" width="64" height="54" rx="14"/></svg>
+<div id="cam" class="cam"><video id="v" playsinline muted></video><canvas id="c"></canvas></div>
+<div class="track"><div id="fill" class="fill"></div></div>
+<p id="st" class="status">読み込み中...</p>
+</main>
+<footer class="btns">
+<button id="scan" class="b1" type="button">手をかざして解除</button>
+<button id="add" class="b2" type="button">＋ 新規作成（手認証を保存）</button>
+</footer>
+<div id="md" class="modal"><div class="card">
+<h3 id="pt">パスコードを入力</h3>
+<p id="pd"></p>
+<input id="pi" class="pin" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
+<p id="pe" class="err"></p>
+<div class="row"><button id="pc" class="b2" type="button">キャンセル</button><button id="ok" class="b1" type="button">次へ</button></div>
+</div></div>
+<script>
+window.addEventListener("error",function(e){document.getElementById("st").textContent="エラー: "+e.message});
+(function(){
+var P="https:"+"//",PKG=P+"cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14",WASM=PKG+"/wasm",MOD=P+"storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+var HK="hand_lock_saved_signature_v1",PK="hand_lock_app_pin_v1",HOLD=900;
+var $=function(i){return document.getElementById(i)};
+var v=$("v"),c=$("c"),ctx=c.getContext("2d"),cam=$("cam"),st=$("st"),fill=$("fill"),scan=$("scan"),add=$("add"),md=$("md"),pt=$("pt"),pd=$("pd"),pi=$("pi"),pe=$("pe");
+var vm=null,hl=null,stream=null,mode="idle",t0=null,last=-1,samples=new Array();
+var d=function(a,b){return Math.hypot(a.x-b.x,a.y-b.y)};
+var pairs=new Array(0,4,0,8,0,12,0,16,0,20,4,8,8,12,12,16,16,20,4,17);
+function sigOf(lm){var s=d(lm.at(0),lm.at(9))||1,o=new Array();for(var i=0;i<pairs.length;i+=2)o.push(d(lm.at(pairs.at(i)),lm.at(pairs.at(i+1)))/s);return o}
+function diff(a,b){var n=0;for(var i=0;i<a.length;i++)n+=Math.abs(a.at(i)-b.at(i));return n/a.length}
+function avg(list){var len=list.at(0).length,o=new Array(len).fill(0);list.forEach(function(s){for(var i=0;i<len;i++)o.splice(i,1,o.at(i)+s.at(i))});return o.map(function(x){return x/list.length})}
+function getSig(){var r=localStorage.getItem(HK);return r?JSON.parse(r):null}
+function stop(){mode="idle";cam.classList.remove("on");if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}}
+function setOpen(u){document.body.classList.toggle("unlocked",u);fill.style.width=u?"100%":"0%";st.textContent=u?"解除完了":(getSig()?"ロック中":"下の「新規作成」から手を登録してください");scan.textContent=u?"ロックに戻す":"手をかざして解除"}
+function draw(lm,col){ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle=col;lm.forEach(function(p){ctx.beginPath();ctx.arc(p.x*c.width,p.y*c.height,3.5,0,Math.PI*2);ctx.fill()})}
+async function ready(){
+if(!hl){st.textContent="手認識モデルを読み込み中...";if(!vm)vm=await import(PKG);var vis=await vm.FilesetResolver.forVisionTasks(WASM);hl=await vm.HandLandmarker.createFromOptions(vis,{baseOptions:{modelAssetPath:MOD},runningMode:"VIDEO",numHands:1})}
+stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"},audio:false});v.srcObject=stream;await v.play();cam.classList.add("on")}
+function loop(now){
+if(mode==="idle")return;
+if(v.readyState>=2&&v.currentTime!==last){
+last=v.currentTime;c.width=v.videoWidth;c.height=v.videoHeight;
+var res=hl.detectForVideo(v,now),h=res.landmarks?res.landmarks.at(0):null;
+if(h){
+var s=sigOf(h);
+if(mode==="enroll"){
+draw(h,"#ff9924");if(!t0)t0=now;samples.push(s);var r=Math.min((now-t0)/HOLD,1);fill.style.width=Math.round(r*100)+"%";st.textContent="登録中...そのまま手をキープ";
+if(r>=1){localStorage.setItem(HK,JSON.stringify(avg(samples)));stop();setOpen(false);st.textContent="手認証を保存しました";return}
+}else{
+var sv=getSig(),ok=sv&&diff(s,sv)<0.14;draw(h,ok?"#b7ff2b":"#ff4d1a");
+if(ok){if(!t0)t0=now;var u=Math.min((now-t0)/HOLD,1);fill.style.width=Math.round(u*100)+"%";st.textContent="一致しました...解除中";if(u>=1){stop();setOpen(true);return}}
+else{t0=null;fill.style.width="0%";st.textContent="登録した手の形をかざしてください"}
+}}else{ctx.clearRect(0,0,c.width,c.height);t0=null;samples=new Array();fill.style.width="0%";st.textContent=mode==="enroll"?"保存したい手の形をカメラに映してください":"カメラに手をかざしてください"}}
+requestAnimationFrame(loop)}
+async function go(m){try{setOpen(false);await ready();mode=m;t0=null;samples=new Array();st.textContent=m==="enroll"?"保存したい手の形をカメラに映してください":"カメラに手をかざしてください";requestAnimationFrame(loop)}catch(e){stop();st.textContent="エラー: "+(e&&e.message?e.message:e)}}
+scan.onclick=function(){if(document.body.classList.contains("unlocked"))return setOpen(false);if(!getSig()){st.textContent="先に下の「新規作成」で手を保存してください";return}go("unlock")};
+add.onclick=function(){stop();var p=localStorage.getItem(PK);pi.value="";pe.textContent="";pt.textContent=p?"パスコードを入力":"アプリ用パスコードを設定";pd.textContent=p?"設定済みのアプリ用パスコードを入力してください。":"初回のみ4〜6桁の数字を決めます（iPhone本体とは別の番号）。";md.classList.add("open");pi.focus()};
+$("pc").onclick=function(){md.classList.remove("open")};
+$("ok").onclick=function(){var val=pi.value.trim(),p=localStorage.getItem(PK);if(!/^\d{4,6}$/.test(val)){pe.textContent="4〜6桁の数字を入力してください";return}if(!p)localStorage.setItem(PK,val);else if(val!==p){pe.textContent="パスコードが違います";return}md.classList.remove("open");go("enroll")};
+setOpen(false);
+})();
+</script>
+</body>
+</html>
